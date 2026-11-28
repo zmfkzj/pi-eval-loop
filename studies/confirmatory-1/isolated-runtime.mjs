@@ -201,14 +201,17 @@ export async function selftest(scratch) {
     check("a successful round trip reaches the client", results.scenarios.filter(x => x.upstream === "ok").some(x => x.clientStatus === 200), null);
     const redirect = results.scenarios.find(x => x.upstream === "redirect");
     check("redirects followed by the gateway are separate, counted attempts", redirect.gateAttempts === redirect.standInRequests && redirect.gateAttempts >= 2, redirect);
-    // Concurrency at the cap: room for exactly 3 more attempts (charged = attempts + 3 after settlement).
+    // Concurrency at the cap: room for exactly 3 more attempts. The gate admits an attempt only while a gate-covered reservation
+    // is OPEN (src/request-budget.mjs admitAttempt), so the room is one open 3-attempt reservation, not a settled surplus.
     const used = attempts();
-    await budget.settle(ticket, used + 3);
+    await budget.settle(ticket, used);
+    const t3room = await budget.reserve(3, { selftest: "concurrency" });
     s.mode = "500";
     const a0 = attempts(), r0 = s.requests;
     const many = await Promise.all(Array.from({ length: 8 }, () => ask({ port: outer, key })));
     await sleep(500);
     check("8 concurrent requests with room for 3: exactly 3 attempts admitted, the rest refused before leaving", attempts() - a0 === 3 && s.requests - r0 === 3, { admitted: attempts() - a0, reachedUpstream: s.requests - r0, clientStatuses: many.map(m => m.status) });
+    await budget.settle(t3room, attempts() - a0);
     check("with no open reservation nothing more leaves", budget.status().attempts <= budget.status().charged && budget.status().openReservations === 0, budget.status());
     // Restart: the counter lives only in the ledger.
     stopRuntime(dir); check("runtime stops", await waitStopped(dir), null);
@@ -220,10 +223,14 @@ export async function selftest(scratch) {
     check("after a restart the gate continues from the durable ledger (2 reserved -> 2 admitted, the third refused)", attempts() === before + 2, { before, after: attempts() });
     // 401 (revoked/expired token): one attempt, no refresh reaches anything (no refresh token; token endpoint not allowlisted).
     const t3 = await budget.reserve(3, { selftest: "401" });
-    s.mode = "401"; const a401 = attempts(), r401 = s.requests; const o401 = await ask({ port: outer, key }); await ask({ port: outer, key }); await sleep(500);
+    // Per request: the first 401 is one admitted attempt that reaches the stand-in; the second request (credential now rejected)
+    // must not leave at all.
+    s.mode = "401"; const a401 = attempts(), r401 = s.requests; const o401 = await ask({ port: outer, key }); await sleep(300);
+    const a401b = attempts(), r401b = s.requests; const o401b = await ask({ port: outer, key }); await sleep(500);
+    const per401 = [{ clientStatus: o401.status, gateAttempts: a401b - a401, standInRequests: r401b - r401 }, { clientStatus: o401b.status, gateAttempts: attempts() - a401b, standInRequests: s.requests - r401b }];
     const j401 = readFileSync(join(dir, "logs", "gate.jsonl"), "utf8");
-    check("401: the first attempt is charged once; the credential is then not retried and no token endpoint is reachable", o401.status === 401 && attempts() - a401 >= 1 && attempts() - a401 === s.requests - r401 && !/auth\.openai\.com/.test(j401.split("\n").filter(l => l.includes('"admitted"')).join("\n")), { status: o401.status, attempts: attempts() - a401, reached: s.requests - r401 });
-    results.scenarios.push({ upstream: "401", clientStatus: o401.status, gateAttempts: attempts() - a401, standInRequests: s.requests - r401, note: "2 client requests" });
+    check("401: the first attempt is charged once; the credential is then not retried and no token endpoint is reachable", o401.status === 401 && per401[0].gateAttempts === 1 && per401[0].standInRequests === 1 && per401[1].gateAttempts === 0 && per401[1].standInRequests === 0 && !/auth\.openai\.com/.test(j401.split("\n").filter(l => l.includes('"admitted"')).join("\n")), per401);
+    results.scenarios.push({ upstream: "401", clientStatus: o401.status, gateAttempts: attempts() - a401, standInRequests: s.requests - r401, perRequest: per401 });
     await budget.settle(t2, 0); await budget.settle(t3, 0);
     const st = budget.status();
     check("settlement floor: charged never falls below actual attempts", st.charged >= st.attempts && st.problems.length === 0, { charged: st.charged, attempts: st.attempts, settled: st.settledUsed });

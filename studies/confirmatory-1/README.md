@@ -123,3 +123,26 @@ the search, spends alpha, holdout pass) and, only after an ADOPT, `eval-loop --c
   stays provisional; readiness `blocked` (calibration: no hard level; main/confirmation: no sealed batch).
 - Review cost (deduplicated, `review-summary-v3.json`): 102 sessions over reviews-v2+v3, 1748 forwarded, priced $32.26 list;
   1238 forwarded on models without a catalog price (not free).
+
+## Gateway re-pin 2026-11-28: CLIProxyAPI 8.1.8 dbe641f2
+
+`PINNED_GATEWAY` (`src/isolated-runtime.mjs`) moved from 8.0.57 c2f402b4 (sha256 047e3845…) to 8.1.8 dbe641f2 (sha256 14784241…),
+re-verified against the criteria the 8.0.57 pin rested on. Earlier entries above describe the 8.0.57 runtime as it was.
+- **Identity**: the installed binary is byte-identical to `cli-proxy-api` in the official `CLIProxyAPI_8.1.8_linux_amd64.tar.gz`
+  (GitHub release asset digest = `checksums.txt` entry); it reports Version 8.1.8, Commit dbe641f2, BuiltAt 2026-11-27T14:57:56Z;
+  tag v8.1.8 = dbe641f286a4. The 8.0.57 pin is the same asset variant (`linux_amd64`, plugin build) of tag v8.0.57 = c2f402b45643.
+- **Source (c2f402b4..dbe641f2)**: the chatgpt.com path is unchanged (`helps/utls_client.go` utlsRoundTripper: one fresh uTLS
+  connection per round trip; the only diff is the Claude Code transport); codex executors still use `NewUtlsHTTPClient`, with the
+  same single zstd re-send (`doCodexRequest`); `CodexOuterRefreshLead` is still 96 h; config-version 8 and every key of
+  `privateConfigYaml` decode as before. New Codex continuity rounds need Home mode or an active scheduler plugin (neither exists
+  in the runtime: no Home, plugins disabled).
+- **Behaviour** (model-free selftest, real binary, local h2 TLS stand-in): 14/14 on 8.1.8 and, as a control, 14/14 on the 8.0.57
+  release binary, with identical per-scenario results (one attempt per failed request, redirect = 2 counted attempts, at most
+  one request per tunnel, 3 of 8 concurrent admitted, restart continuity, 401 charged once and the next request not sent, ledger
+  truncation refused, no startup attempt). Startup egress besides chatgpt.com (registry.npmjs.org, and on 8.1.8 also the
+  Antigravity updater host) is refused by the gate's allowlist and never charged; the pinned config is unchanged after the run.
+  The selftest's concurrency step was repaired first: since the open-reservation rule of the gate it settled its only
+  reservation before the step, so it failed on both builds; it now holds the 3-attempt room as one open reservation, and the 401
+  step checks each request.
+- Runtimes prepared under the 8.0.57 pin (`<private>/runtime/iso-*`) keep their 8.0.57 copy and now fail closed; re-prepare in a
+  new directory. `gatewayAttemptBound` (the shared-gateway bound) still names the 8.0.57 retry contract: not re-verified here.

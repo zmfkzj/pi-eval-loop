@@ -1,6 +1,7 @@
 // Isolated calibration runtime (2026-11-07; studies/confirmatory-1/ISOLATED-RUNTIME.md).
 //
-// A PRIVATE CLIProxyAPI process (a copy of the verified 8.0.57 c2f402b4 binary) that serves only the calibration route:
+// A PRIVATE CLIProxyAPI process (a copy of the verified 8.1.8 dbe641f2 binary; re-verified 2026-11-28 against the 8.0.57
+// c2f402b4 criteria, studies/confirmatory-1/README.md "Gateway re-pin") that serves only the calibration route:
 //   route proxy (sandbox.mjs, per unit) -> 127.0.0.1:<outerPort> (host bridge) -> <dir>/sock/gw.sock
 //     -> [bwrap: own network, pid, ipc namespaces; /home and /tmp are empty tmpfs except <dir>]
 //        inner bridge -> gateway 127.0.0.1:<gwPort> -> requests.proxy-url 127.0.0.1:<gatePort> -> inner bridge -> <dir>/sock/gate.sock
@@ -21,7 +22,9 @@ import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { LockBusyError, acquireLock, atomicWrite, ensureDir, sha256 } from "./util.mjs";
 
-export const PINNED_GATEWAY = { version: "8.0.57", commit: "c2f402b4", sha256: "047e384525c93abe1c98cdf3769ed5b720f621030f9777254c2985c11904c985" };
+// The official v8.1.8 linux_amd64 release binary (CLIProxyAPI_8.1.8_linux_amd64.tar.gz). Runtimes prepared under an earlier pin
+// (8.0.57 c2f402b4, sha256 047e3845…) carry their own binary copy and fail closed here: re-prepare them in a new directory.
+export const PINNED_GATEWAY = { version: "8.1.8", commit: "dbe641f2", sha256: "147842416ce342ad6b4859f60eb2b264bec73eb3a5aa4f8125e2d56d23afd22e" };
 export const CODEX_REFRESH_LEAD_H = 96;
 export const RUNTIME_SCHEMA = "pi-eval-loop/isolated-runtime@1";
 export const ALLOW = ["chatgpt.com:443"];
