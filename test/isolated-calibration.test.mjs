@@ -3,7 +3,8 @@
 // studies/confirmatory-1/isolated-runtime.mjs; these tests pin the pure parts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { sha256 } from "../src/util.mjs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rmSync, tempDir } from "./helpers.mjs";
 import { CODEX_REFRESH_LEAD_H, PINNED_GATEWAY, configProblems, jwtExpiryMs, prepareRuntime, privateConfigYaml, runtimeProblems, snapshotCredential } from "../src/isolated-runtime.mjs";
@@ -17,6 +18,16 @@ import { sandboxArgs } from "../studies/confirmatory-1/isolated-runtime.mjs";
 
 const jwt = (expSec) => ["e30", Buffer.from(JSON.stringify({ exp: expSec })).toString("base64url"), "sig"].join(".");
 const LIVE_BINARY = "/home/arthur/Downloads/EasyCLIProxyAPI-v0.3.20-Linux-amd64/cpa-core/cli-proxy-api";
+const fileSha = (path) => { try { return sha256(readFileSync(path)); } catch { return null; } };
+/** Why the real-binary check cannot run here (null = the installed binary is exactly the verified build). */
+const LIVE_SKIP = (() => { const sha = fileSha(LIVE_BINARY); return sha === null ? "verified gateway binary not on this host" : sha !== PINNED_GATEWAY.sha256 ? `the installed gateway (sha256 ${sha.slice(0, 8)}) is not the verified build ${PINNED_GATEWAY.version} ${PINNED_GATEWAY.commit} (${PINNED_GATEWAY.sha256.slice(0, 8)})` : null; })();
+const credentialOf = () => ({ snapshot: { type: "codex", access_token: jwt(Math.floor(Date.now() / 1000) + 30 * 86400), account_id: "a", disabled: false, prefix: "", websockets: false }, facts: { test: true } });
+/** Deterministic stand-in bytes for the gateway binary, with their own test-only pin (never the verified build). */
+function fixtureGateway(root) {
+  const binary = join(root, "fixture-gateway");
+  writeFileSync(binary, "#!/bin/sh\n# pi-eval-loop test fixture: not a gateway\nexit 1\n");
+  return { binary, pinned: { version: "fixture", commit: "fixture", sha256: fileSha(binary) } };
+}
 
 test("private gateway config: exact invariants (no retry rounds, one credential, gate proxy, no plugins/management); any drift is a problem", () => {
   const text = privateConfigYaml({ apiKey: "k", authDir: "/x/auth" });
@@ -48,11 +59,46 @@ test("credential snapshot: access token only (no refresh/id token), refused with
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("prepared runtime: pinned binary/config, one access-token-only credential; tampering is detected; never re-prepared in place", { skip: !existsSync(LIVE_BINARY) && "verified gateway binary not on this host" }, () => {
+test("prepared runtime: pinned binary/config, one access-token-only credential; tampering is detected; never re-prepared in place (fixture gateway bytes)", () => {
   const root = tempDir();
   try {
     const dir = join(root, "rt");
-    const credential = { snapshot: { type: "codex", access_token: jwt(Math.floor(Date.now() / 1000) + 30 * 86400), account_id: "a", disabled: false, prefix: "", websockets: false }, facts: { test: true } };
+    const { binary, pinned } = fixtureGateway(root);
+    const credential = credentialOf();
+    // Bytes that are not the verified build are refused under the real pin before anything is written.
+    assert.throws(() => prepareRuntime({ dir, binary, credential, outerPort: 18499, mode: "test", budget: {} }), /not the verified build/);
+    assert.equal(existsSync(dir), false, "a refused binary leaves no runtime behind");
+    // A test-only pin never prepares a live runtime.
+    assert.throws(() => prepareRuntime({ dir, binary, credential, outerPort: 18499, mode: "live", budget: {}, pinned }), /test runtimes only/);
+    assert.equal(existsSync(dir), false);
+    const m = prepareRuntime({ dir, binary, credential, outerPort: 18499, mode: "test", budget: { path: join(root, "b.jsonl"), limit: 5, scope: "t" }, pinned });
+    assert.equal(m.gateway.sha256, pinned.sha256);
+    assert.equal(fileSha(join(dir, "cli-proxy-api")), pinned.sha256, "the runtime runs its own copy of the pinned bytes");
+    assert.deepEqual(runtimeProblems(dir, { running: false, mode: "test", pinned }), []);
+    // Under the real pin (every runtime caller), a runtime with any other gateway bytes is never usable.
+    assert.match(runtimeProblems(dir, { running: false, mode: "test" }).join(" "), /runtime binary differs from the verified build/);
+    assert.match(runtimeProblems(dir, { running: false, mode: "live", pinned }).join(" "), /mode is test/, "a selftest runtime never serves calibration");
+    assert.match(runtimeProblems(dir, { running: false, mode: "test", pinned, budgetPath: join(root, "other.jsonl") }).join(" "), /another budget ledger/);
+    assert.match(runtimeProblems(dir, { running: true, mode: "test", pinned }).join(" "), /supervisor not running/);
+    // Tampering: config, credentials and binary.
+    chmodSync(join(dir, "config.yaml"), 0o600); writeFileSync(join(dir, "config.yaml"), `${readFileSync(join(dir, "config.yaml"), "utf8")}# edited\n`);
+    assert.match(runtimeProblems(dir, { running: false, mode: "test", pinned }).join(" "), /config changed since prepare/);
+    writeFileSync(join(dir, "auth", "extra.json"), JSON.stringify({ type: "codex", access_token: "x", refresh_token: "r" }));
+    assert.match(runtimeProblems(dir, { running: false, mode: "test", pinned }).join(" "), /holds 2 credentials/);
+    chmodSync(join(dir, "cli-proxy-api"), 0o700); appendFileSync(join(dir, "cli-proxy-api"), "# tampered\n");
+    assert.match(runtimeProblems(dir, { running: false, mode: "test", pinned }).join(" "), /runtime binary differs from the verified build/);
+    assert.throws(() => prepareRuntime({ dir, binary, credential, outerPort: 18499, mode: "test", budget: {}, pinned }), /already prepared/);
+    const args = sandboxArgs({ dir });
+    assert.ok(args.includes("--unshare-net") && args.includes("--clearenv"), "own network namespace, clean environment");
+    assert.ok(args.indexOf("--tmpfs") < args.indexOf("--bind"), "the runtime dir is bound over the empty /home");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("prepared runtime on the real verified gateway binary: pinned sha, no problems, tampering detected, never re-prepared in place", { skip: LIVE_SKIP ?? false }, () => {
+  const root = tempDir();
+  try {
+    const dir = join(root, "rt");
+    const credential = credentialOf();
     const m = prepareRuntime({ dir, binary: LIVE_BINARY, credential, outerPort: 18499, mode: "test", budget: { path: join(root, "b.jsonl"), limit: 5, scope: "t" } });
     assert.equal(m.gateway.sha256, PINNED_GATEWAY.sha256);
     assert.deepEqual(runtimeProblems(dir, { running: false, mode: "test" }), []);

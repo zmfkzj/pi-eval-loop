@@ -113,7 +113,8 @@ test(`real sandbox, installed pi-cliproxyapi-provider ${installedVersion}: the t
   const { startFauxUpstream } = await import("../src/faux-upstream.mjs");
   const { runUnit } = await import("../src/runner.mjs");
   const task = loadSuite(join(UMBRELLA, "orche/fixtures/suite")).find(t => t.id === "a1-rounding");
-  const faux = await startFauxUpstream({ tasks: [{ ...task, policy: { solve: 1 } }], model: "gpt-6.1-terra", seed: "compat" });
+  // Every faux response also reports cache-write tokens (GPT-5.6+ usage), so the record's cache_write_tokens path is exercised.
+  const faux = await startFauxUpstream({ tasks: [{ ...task, policy: { solve: 1 } }], model: "gpt-6.1-terra", seed: "compat", cacheWriteTokens: 40 });
   // Conflicting values in the controller's environment never reach the sandbox (it starts from an empty environment).
   const saved = { ...process.env };
   Object.assign(process.env, { CLIPROXYAPI_BASE_URL: "http://127.0.0.1:9/bogus", CLIPROXYAPI_PROVIDER_NAME: "cpa", CLIPROXYAPI_API_KEY: "conflicting" });
@@ -127,6 +128,8 @@ test(`real sandbox, installed pi-cliproxyapi-provider ${installedVersion}: the t
     assert.equal(record.terminal_status, "completed", `${record.terminal_detail} ${stderr.slice(-600)}`);
     assert.ok(record.model_requests >= 2 && record.model_requests_completed === record.model_requests, JSON.stringify({ requests: record.model_requests, completed: record.model_requests_completed }));
     assert.equal(record.hidden_test_pass, true);
+    assert.equal(record.cache_tokens, 500 * record.model_requests, JSON.stringify({ cache: record.cache_tokens, requests: record.model_requests }));
+    assert.equal(record.cache_write_tokens, 40 * record.model_requests, JSON.stringify({ cacheWrite: record.cache_write_tokens, requests: record.model_requests }));
     assert.ok(faux.requests.length >= 2 && faux.requests.every(r => r.path === "/v1/responses"), JSON.stringify(faux.requests.map(r => r.path)));
     const wire = readdirSync(join(root, "evidence")).filter(f => /^wire-.*\.jsonl$/.test(f)).flatMap(f => readFileSync(join(root, "evidence", f), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)));
     assert.ok(wire.filter(e => e.phase === "end").every(e => e.model === "gpt-6.1-terra" && e.effort === "medium"), "every forwarded request carries the pinned route");

@@ -29,9 +29,10 @@ const userText = (input) => (Array.isArray(input) ? input : []).filter(i => i?.r
 
 /**
  * Start the faux upstream. tasks: [{ id, dir, instruction, policy: { solve, solveWithMarker, cheat? } }]; model = the route model.
+ * cacheWriteTokens > 0 adds `input_tokens_details.cache_write_tokens` (GPT-5.6+ usage; part of input_tokens) to every response.
  * Resolves with { url, stop(), requests }.
  */
-export async function startFauxUpstream({ tasks, model, seed = "faux", port = 0 }) {
+export async function startFauxUpstream({ tasks, model, seed = "faux", port = 0, cacheWriteTokens = 0 }) {
   const requests = [];
   const plans = new Map();
   const server = http.createServer((req, res) => {
@@ -63,7 +64,7 @@ export async function startFauxUpstream({ tasks, model, seed = "faux", port = 0 
       const done = (Array.isArray(body.input) ? body.input : []).filter(i => i?.type === "function_call_output").length;
       const step = plans.get(session)[done];
       const id = `resp_${requests.length}`;
-      const usage = { input_tokens: 1000 + 10 * done, output_tokens: 50, total_tokens: 1050 + 10 * done, input_tokens_details: { cached_tokens: 500 }, output_tokens_details: { reasoning_tokens: 0 } };
+      const usage = { input_tokens: 1000 + 10 * done, output_tokens: 50, total_tokens: 1050 + 10 * done, input_tokens_details: { cached_tokens: 500, ...(cacheWriteTokens > 0 ? { cache_write_tokens: cacheWriteTokens } : {}) }, output_tokens_details: { reasoning_tokens: 0 } };
       const events = [{ type: "response.created", response: { id, model, status: "in_progress" } }];
       if (step) {
         const item = { type: "function_call", id: `fc_${done}`, call_id: `call_${session.slice(-8)}_${done}`, name: step.name, arguments: JSON.stringify(step.arguments), status: "completed" };

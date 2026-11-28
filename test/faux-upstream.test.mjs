@@ -29,3 +29,19 @@ test("faux upstream: the solve draw is a function of the unit identity, not the 
     assert.ok(draws.includes(true) && draws.includes(false), "different repeats still draw independently");
   } finally { await faux.stop(); rmSync(root, { recursive: true, force: true }); }
 });
+
+test("faux upstream: cacheWriteTokens adds input_tokens_details.cache_write_tokens to the completed usage; omitted by default", async () => {
+  const usageOf = async (faux) => {
+    const r = await fetch(`${faux.url}/v1/responses`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt_cache_key: "s", input: [{ role: "user", content: "hello" }] }) });
+    const frames = (await r.text()).split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    return frames.find(frame => frame.type === "response.completed").response.usage;
+  };
+  const plain = await startFauxUpstream({ tasks: [], model: "m" });
+  const writing = await startFauxUpstream({ tasks: [], model: "m", cacheWriteTokens: 40 });
+  try {
+    assert.deepEqual((await usageOf(plain)).input_tokens_details, { cached_tokens: 500 });
+    const usage = await usageOf(writing);
+    assert.deepEqual(usage.input_tokens_details, { cached_tokens: 500, cache_write_tokens: 40 });
+    assert.equal(usage.input_tokens, 1000, "cached and written tokens are part of input_tokens");
+  } finally { await plain.stop(); await writing.stop(); }
+});

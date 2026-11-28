@@ -171,12 +171,16 @@ export function configProblems(text) {
 /**
  * Prepare <dir>: binary copy (pinned sha), config (0400), auth snapshot (0600), private agent dir (own client key, models
  * catalog copy) and manifest. `credential` = { snapshot, facts } or, for the model-free selftest, a fake one.
+ * `pinned` is for unit tests only (fixture bytes instead of the real gateway, mode "test"): every live and selftest caller
+ * keeps the default PINNED_GATEWAY, and a runtime prepared under another pin never passes the default runtimeProblems check.
+ * @param {{ dir: string, binary: string, credential: any, modelsCatalog?: string, outerPort: number, mode: string, budget: any, pinned?: { version: string, commit: string, sha256: string } }} options
  */
-export function prepareRuntime({ dir, binary, credential, modelsCatalog, outerPort, mode, budget }) {
+export function prepareRuntime({ dir, binary, credential, modelsCatalog, outerPort, mode, budget, pinned = PINNED_GATEWAY }) {
   if (!["live", "test"].includes(mode)) throw new Error("mode must be live | test");
+  if (pinned !== PINNED_GATEWAY && mode !== "test") throw new Error("a gateway pin other than PINNED_GATEWAY is for test runtimes only");
   if (existsSync(join(dir, "manifest.json"))) throw new Error(`${dir} is already prepared (a runtime is never re-prepared in place: use a new directory)`);
   const binSha = sha256(readFileSync(binary));
-  if (binSha !== PINNED_GATEWAY.sha256) throw new Error(`gateway binary ${binary} is not the verified build (${PINNED_GATEWAY.version} ${PINNED_GATEWAY.commit})`);
+  if (binSha !== pinned.sha256) throw new Error(`gateway binary ${binary} is not the verified build (${pinned.version} ${pinned.commit})`);
   for (const d of [dir, join(dir, "auth"), join(dir, "sock"), join(dir, "home"), join(dir, "agent"), join(dir, "logs")]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
   copyFileSync(binary, join(dir, "cli-proxy-api")); chmodSync(join(dir, "cli-proxy-api"), 0o500);
   const apiKey = `iso-${randomBytes(18).toString("hex")}`;
@@ -185,7 +189,7 @@ export function prepareRuntime({ dir, binary, credential, modelsCatalog, outerPo
   writeFileSync(join(dir, "auth", "codex-snapshot.json"), JSON.stringify(credential.snapshot, null, 2), { mode: 0o600 });
   writeFileSync(join(dir, "agent", "cliproxyapi.json"), JSON.stringify({ apiKey, baseUrl: `http://127.0.0.1:${outerPort}`, providerId: "cliproxyapi", providerName: "CLIProxyAPI" }), { mode: 0o600 });
   if (modelsCatalog) copyFileSync(modelsCatalog, join(dir, "agent", "cliproxyapi-models.json"));
-  const manifest = { schema: RUNTIME_SCHEMA, mode, createdAt: new Date().toISOString(), dir: resolve(dir), gateway: { ...PINNED_GATEWAY, copiedFrom: binary }, configSha256: sha256(config), ports: { outer: outerPort, ...PORTS }, allow: ALLOW, credential: credential.facts, budget, upstream: `http://127.0.0.1:${outerPort}`, agentDir: join(resolve(dir), "agent") };
+  const manifest = { schema: RUNTIME_SCHEMA, mode, createdAt: new Date().toISOString(), dir: resolve(dir), gateway: { ...pinned, copiedFrom: binary }, configSha256: sha256(config), ports: { outer: outerPort, ...PORTS }, allow: ALLOW, credential: credential.facts, budget, upstream: `http://127.0.0.1:${outerPort}`, agentDir: join(resolve(dir), "agent") };
   writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
   return manifest;
 }
@@ -207,9 +211,12 @@ export function gatewayPids(dir) {
 
 /**
  * Problems of a prepared (and, with running: true, started) runtime. Everything an attempt bound or isolation relies on is
- * re-checked here at every reservation and settlement of a calibration (calibrate.mjs), not only at start.
+ * re-checked here at every reservation and settlement of a calibration (calibrate.mjs), not only at start. `pinned`: unit tests
+ * only (see prepareRuntime); every runtime caller checks against PINNED_GATEWAY.
+ * @param {string} dir
+ * @param {{ running?: boolean, now?: number, mode?: string, budgetPath?: string, pinned?: { version: string, commit: string, sha256: string } }} [options]
  */
-export function runtimeProblems(dir, { running = true, now = Date.now(), mode = "live", budgetPath } = {}) {
+export function runtimeProblems(dir, { running = true, now = Date.now(), mode = "live", budgetPath, pinned = PINNED_GATEWAY } = {}) {
   const out = [];
   const mpath = join(dir, "manifest.json");
   if (!existsSync(mpath)) return [`no runtime manifest in ${dir}`];
@@ -217,7 +224,7 @@ export function runtimeProblems(dir, { running = true, now = Date.now(), mode = 
   if (m.schema !== RUNTIME_SCHEMA) out.push("runtime manifest schema");
   if (m.mode !== mode) out.push(`runtime mode is ${m.mode}, not ${mode} (a selftest runtime never serves calibration)`);
   if (budgetPath && resolve(m.budget?.path ?? "") !== resolve(budgetPath)) out.push("the runtime's gate charges another budget ledger than --budget-ledger");
-  try { if (sha256(readFileSync(join(dir, "cli-proxy-api"))) !== PINNED_GATEWAY.sha256) out.push("runtime binary differs from the verified build"); } catch { out.push("runtime binary unreadable"); }
+  try { if (sha256(readFileSync(join(dir, "cli-proxy-api"))) !== pinned.sha256) out.push("runtime binary differs from the verified build"); } catch { out.push("runtime binary unreadable"); }
   let config = "";
   try { config = readFileSync(join(dir, "config.yaml"), "utf8"); } catch { out.push("runtime config unreadable"); }
   if (sha256(config) !== m.configSha256) out.push("runtime config changed since prepare (hash differs)");
